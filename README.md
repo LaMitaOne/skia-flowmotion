@@ -22,7 +22,7 @@ Started as a simple port of my D7 VCL Flowmotion component...which was "let only
 No big deal to port old code when delphi & Skia4delphi is involved 😉     
 Should had tried it earlier, its so much fun with skia4delphi... TRY it, is easier than u think to port d7 canvas to skia4delphi!    
           
-### Features at a glance (v0.60)   
+### Features at a glance (v0.70)   
    
 - **Pinterest-like masonry layout**     
 - **Animated appearance** (slide-in, “falling” effects, breathing)  
@@ -49,12 +49,7 @@ Should had tried it earlier, its so much fun with skia4delphi... TRY it, is easi
 ...and many more...    
     
 ### Current Development Status & Platform   
-   
-Beta – everything from the old VCL version is implemented now, still a lot to do, but getting usable slowly 😄     
-Lots bugs for sure crawling around everywhere... if you see one, splat it :D       
-At all its getting very stable now – even with SelectedDraggable and not zoom to center, lots effects.   
-Physics are running almost perfectly fine now.   
-   
+     
 Right now everything is being built and tested **only on Windows** (Delphi 11/12, FMX + Skia4Delphi).    
 I have **no idea yet** how well (or if at all) it already runs on Android, iOS, macOS or Linux – simply because I haven't tried it there.   
    
@@ -76,6 +71,16 @@ If you want to tip me a coffee.. :)
 </p>
     
 ### Latest Changes     
+
+**v 0.70**
+
+- Fixed `iesReplicatorLaser` entry effect re-triggering on already visible images when adding new items
+- Fixed stutter when paging back to page `0` (proper `ImageIndex` assignment and image pre-scaling via `ResizeImageIfNeeded` on page load)
+- Fixed dragging behavior and lag (smooth 1:1 dragging using current visible bounds, no layout recalculation on every mouse move, and proper zoom-in / zoom-out size restoration via `OriginalTargetRect`)
+- Prevented wall-sliding and hot-zoom interference while zooming a selected item to center
+- Fixed `TImageLoadThread` startup (`inherited Create(False)` without duplicate `Start` call causing `EThread`)
+- Fixed `UpdateGridSnapshot`, `GetImageAtPoint` zoom comparison, `AnimateImage` center/point start rect, and clear alpha fade direction
+
    
 **v 0.60**      
 - Added new Background effect -> beTransparent   
