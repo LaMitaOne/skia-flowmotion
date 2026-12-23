@@ -78,9 +78,6 @@ If you want to tip me a coffee.. :)
 - Fixed stutter when paging back to page `0` (proper `ImageIndex` assignment and image pre-scaling via `ResizeImageIfNeeded` on page load)
 - Fixed dragging behavior and lag (smooth 1:1 dragging using current visible bounds, no layout recalculation on every mouse move, and proper zoom-in / zoom-out size restoration via `OriginalTargetRect`)
 - Prevented wall-sliding and hot-zoom interference while zooming a selected item to center
-- Fixed `TImageLoadThread` startup (`inherited Create(False)` without duplicate `Start` call causing `EThread`)
-- Fixed `UpdateGridSnapshot`, `GetImageAtPoint` zoom comparison, `AnimateImage` center/point start rect, and clear alpha fade direction
-
    
 **v 0.60**      
 - Added new Background effect -> beTransparent   
