@@ -10,7 +10,7 @@
   - Interactive features (Selection, Dragging, Rotation, Info Panels).
   - Background effects integration (Matrix, Holographic, NeuralLinks, Transparent).
 *******************************************************************************}
-{ Skia-Flowmotion v0.60 alpha                                                  }
+{ Skia-Flowmotion v0.70 alpha                                                  }
 { based on vcl flowmotion https://github.com/LaMitaOne/Flowmotion              }
 { by Lara Miriam Tamy Reschke                                                  }
 {                                                                              }
@@ -21,6 +21,13 @@
 
 {
  ----Latest Changes
+   v 0.70
+    - Fixed `iesReplicatorLaser` entry effect re-triggering on already visible images when adding new items
+    - Fixed stutter when paging back to page `0` (proper `ImageIndex` assignment and image pre-scaling via `ResizeImageIfNeeded` on page load)
+    - Fixed dragging behavior and lag (smooth 1:1 dragging using current visible bounds, no layout recalculation on every mouse move, and proper zoom-in / zoom-out size restoration via `OriginalTargetRect`)
+    - Prevented wall-sliding and hot-zoom interference while zooming a selected item to center
+    - Fixed `TImageLoadThread` startup (`inherited Create(False)` without duplicate `Start` call causing `EThread`)
+    - Fixed `UpdateGridSnapshot`, `GetImageAtPoint` zoom comparison, `AnimateImage` center/point start rect, and clear alpha fade direction
    v 0.60
     - Added new Background effect -> beTransparent
     - Makes form transparent and draws no background. 
@@ -220,6 +227,8 @@ type
     FGridSnapshotSize: TSize;
     FCachedTextSnapshot: ISkImage;
     FCachedTextHash: Cardinal;
+    FHasCustomPos: Boolean; // True once the user dragged the item away from its calculated grid position
+    FEntryCompleted: Boolean; // True once the first entry (fly/laser) animation fully finished
   public
     constructor Create;
     destructor Destroy; override;
@@ -1232,6 +1241,8 @@ begin
   FHoverY := 0;
   FHoverVX := (Random - 0.5) * 0.3;
   FHoverVY := (Random - 0.5) * 0.3;
+  FHasCustomPos := False;
+  FEntryCompleted := False;
 end;
 
 destructor TImageItem.destroy;
@@ -1246,8 +1257,8 @@ end;
 
 constructor TImageLoadThread.Create(const AFileName, ACaption, APath, AHint, AInfoText: string; AOwner: TComponent; AIndex: Integer; ASmallPicIndex: Integer = -1);
 begin
-  inherited Create(True);
-  FreeOnTerminate := True;
+  inherited Create(False); // Starts automatically in AfterConstruction; owner frees the thread
+  FreeOnTerminate := False;
   { Store parameters }
   FFileName := AFileName;
   FCaption := ACaption;
@@ -1259,17 +1270,14 @@ begin
   FSmallPicIndex := ASmallPicIndex;
 
   { Set priority }
-
   {$IFDEF MSWINDOWS}
-
   if AOwner is TSkFlowmotion then
     Priority := (AOwner as TSkFlowmotion).FThreadPriority
   else
     Priority := tpNormal;
-    {$ENDIF}
-
-  Self.Execute; { Start immediately }
+  {$ENDIF}
 end;
+
 
 procedure TImageLoadThread.Execute;
 begin
@@ -2895,6 +2903,11 @@ begin
   // ==========================================================
   // 3. WALL SLIDING / ANCHORING
   // ==========================================================
+  // While the selected image is flying to the center (ZoomSelectedtoCenter),
+  // we must NOT clamp it to the walls and must not add the hover offset,
+  // otherwise the straight flight path is distorted and the animation stutters.
+  if (ImageItem = FSelectedImage) and FZoomSelectedtoCenter and (ImageItem.ZoomProgress < 0.99) then
+    Exit;
   ShiftX := 0;
   ShiftY := 0;
   // Anchor Left (Don't go < 0)
@@ -3186,6 +3199,13 @@ begin
     FDraggingSelected := False;
     FIsMouseOverHandle := False;
 
+    { Reset any leftover page-out state so no overlapping CalculateLayout
+      calls are triggered while the new page is being built }
+    FPageOutProgress := 0;
+    FFallingOut := False;
+    FInFallAnimation := False;
+    FWaveActive := False;
+
     // Wait a brief moment for threads to finish naturally
     StartTime := GetTickCount;
     while (FLoadingThreads.Count > 0) and ((GetTickCount - StartTime) < 500) do
@@ -3209,11 +3229,14 @@ begin
       begin
         ImageItem := TImageItem.Create;
         ImageItem.SkImage := TSkImage.MakeFromEncodedFile(FileName);
+        ImageItem.SkImage := ResizeImageIfNeeded(ImageItem.SkImage);
         ImageItem.Caption := FAllCaptions[i];
         ImageItem.Path := FAllPaths[i];
         ImageItem.Hint := FAllHints[i];
         ImageItem.FileName := FileName;
         ImageItem.InfoText := FAllInfoTexts[i];
+        ImageItem.ImageIndex := i;
+        ImageItem.DominantColor := uSkFlowEffects.GetDominantColor(ImageItem.SkImage);
         ImageItem.Direction := GetEntryDirection;
 
         { Retrieve SmallPic Index from Master List }
@@ -3388,9 +3411,7 @@ begin
       Surface.Canvas.DrawImageRect(ImageItem.FSkImage, RectF(0, 0, ImageItem.SkImage.Width, ImageItem.SkImage.Height), RectF(0, 0, TargetSize.cx, TargetSize.cy), HighQualityOpts); // Use the new opts
       ImageItem.FGridSnapshot := Surface.MakeImageSnapshot;
       ImageItem.FGridSnapshotSize := TargetSize;
-      ImageItem.FGridSnapshot := Surface.MakeImageSnapshot; // Extra safety clear
       Surface := nil;
-      ImageItem.FGridSnapshot := Surface.MakeImageSnapshot;
     end;
   except
     ImageItem.FGridSnapshot := nil;
@@ -3498,7 +3519,7 @@ begin
 
   { Set Start Rect (scaled) }
   if (EffectiveStyle in [iesFromCenter, iesFromPoint]) then
-    ImageItem.StartRect := Rect(StartX, StartY, StartX, StartX) // single pixel
+    ImageItem.StartRect := Rect(StartX, StartY, StartX, StartY) // single pixel
   else
     ImageItem.StartRect := Rect(StartX + Round(W * (1 - START_SCALE) / 2), StartY + Round(H * (1 - START_SCALE) / 2), StartX + Round(W * START_SCALE) + Round(W * (1 - START_SCALE) / 2), StartY + Round(H * START_SCALE) + Round(H * (1 - START_SCALE) / 2));
 
@@ -3545,6 +3566,7 @@ begin
   if ImageItem = nil then
     Exit;
   ImageItem.ZoomProgress := 0;
+  ImageItem.AnimationProgress := 0;
   ImageItem.Animating := True;
   ImageItem.StartRect := ImageItem.CurrentRect;
 
@@ -3563,24 +3585,42 @@ begin
   // === ZOOM OUT LOGIC ===
   if not ZoomIn then
   begin
-      // Restore to small grid position
     if FreeFloat then
     begin
       ImageItem.TargetRect := ImageItem.StartRect;
       ImageItem.HotZoom := 1;
-      ImageItem.FAnimationProgress := 0;
     end;
 
-      // === ONLY RECALCULATE IF ZOOMING TO CENTER ===
-      // If we are "Zooming In Place", we do NOT call CalculateLayout.
-      // The TargetRect is already set to the grid cell (from previous load/click).
-      // We simply shrink back to that TargetRect. Other images stay still.
+    if not IsRectEmpty(ImageItem.OriginalTargetRect) then
+    begin
+      if not ImageItem.FHasCustomPos then
+        ImageItem.TargetRect := ImageItem.OriginalTargetRect
+      else
+      begin
+        CenterX := (ImageItem.CurrentRect.Left + ImageItem.CurrentRect.Right) div 2;
+        CenterY := (ImageItem.CurrentRect.Top + ImageItem.CurrentRect.Bottom) div 2;
+        ImageItem.TargetRect := Rect(
+          CenterX - (ImageItem.OriginalTargetRect.Width div 2),
+          CenterY - (ImageItem.OriginalTargetRect.Height div 2),
+          CenterX + (ImageItem.OriginalTargetRect.Width div 2),
+          CenterY + (ImageItem.OriginalTargetRect.Height div 2));
+      end;
+    end;
+
+    ImageItem.AnimationProgress := 0;
+    ImageItem.Animating := True;
+
     if FZoomSelectedtoCenter and FKeepSpaceforZoomed then
       CalculateLayout;
     Exit;
   end
   else
+  begin
+    if IsRectEmpty(ImageItem.OriginalTargetRect) then
+      ImageItem.OriginalTargetRect := ImageItem.TargetRect;
     ImageItem.StartRect := ImageItem.CurrentRect;
+  end;
+
 
 
   // === ZOOM IN LOGIC ===
@@ -3605,6 +3645,7 @@ begin
   if FZoomSelectedtoCenter and FKeepSpaceforZoomed then
     CalculateLayout;
 end;
+
 // -----------------------------------------------------------------------------
 // VISUAL PAINT METHOD (SKIA RENDERING)
 // -----------------------------------------------------------------------------
@@ -5352,7 +5393,7 @@ begin
       begin
         ImageItem := TImageItem(AnimatingImages[i]);
       // Check if this specific item is entering via Laser
-        if (ImageItem <> nil) and ImageItem.Visible and (ImageItem.Direction = iesReplicatorLaser) and (ImageItem.AnimationProgress < 1.0) then
+        if (ImageItem <> nil) and ImageItem.Visible and (ImageItem.Direction = iesReplicatorLaser) and (ImageItem.AnimationProgress < 1.0) and (not ImageItem.FEntryCompleted) then
         begin
           var ScanY: Single;
           var ImgLeft, ImgRight, ImgTop: Single;
@@ -7095,8 +7136,14 @@ begin
         SetSelectedImage(ImageItem, ItemIndex);
       end;
 
-      // HANDLE DRAGGING TO PREVENT FLICKER
-      if FSelectedMovable and (ImageItem = FSelectedImage) and (ImageItem = OldSelected) and (not FIsZoomedToFill) then
+
+      // ==========================================================
+      // DRAG ONLY WHEN SELECTED MOVABLE IS ENABLED
+      // In Sorted mode dragging is bound to SelectedMovable; any image
+      // can be moved as long as it is selected, not zoomed to fill and
+      // no handle or info panel was hit (those cases already exited above).
+      // ==========================================================
+      if FSelectedMovable and (not FIsZoomedToFill) and (ImageItem = FSelectedImage) and ImageItem.Visible then
       begin
         FDraggingSelected := True;
         FDragOffset.X := Round(X) - ((ImageItem.CurrentRect.Left + ImageItem.CurrentRect.Right) div 2);
@@ -7109,6 +7156,7 @@ begin
           FBreathingPhase := FBreathingPhase - 0.4;
       end;
     end;
+
 
     // ==========================================================
     // === DELETE LOGIC
@@ -7268,6 +7316,12 @@ begin
         FHotItem := ImageUnderCursor;
         StartAnimationThread;
       end;
+      // === DEFERRED LAYOUT RECALCULATION AFTER THE DRAG ===
+      // The layout was skipped on every mouse move to avoid drag lag,
+      // so run it once here to let surrounding items settle around the
+      // new position (only needed when space must be kept for zoomed items).
+      if FKeepSpaceforZoomed then
+        CalculateLayout;
     end;
 
     // 3. Stop Selected Image Dragging
@@ -7282,6 +7336,12 @@ begin
         FHotItem := FSelectedImage;
         StartAnimationThread;
       end;
+      // === DEFERRED LAYOUT RECALCULATION AFTER THE DRAG ===
+      // The layout was skipped on every mouse move to avoid drag lag,
+      // so run it once here to let surrounding items settle around the
+      // new position (only needed when space must be kept for zoomed items).
+      if FKeepSpaceforZoomed then
+        CalculateLayout;
     end;
 
    //Tactile feedback
@@ -7338,6 +7398,8 @@ var
   TargetAngle: Single;
   ImgItem: TImageItem;
   VisRect: TRectF;
+  DragRect: TRect;
+  ZoomingSelectedToCenter: Boolean;
 begin
   if FisClearing or FInFallAnimation then
     Exit;
@@ -7485,22 +7547,53 @@ begin
       Exit;
     end;
 
+if (not FFreeFloat) and (not FSelectedMovable) then
+begin
+  FDraggingImage := False;
+  FDraggingSelected := False;
+end;
+
+
   // --- 2. DRAGGING FREEFLOAT ---
   if FFreeFloat and FDraggingImage and (FDraggedImage <> nil) then
   begin
+
+
     ImageItem := FDraggedImage;
     NewCenterX := Round(X) - FDragOffset.X;
     NewCenterY := Round(Y) - FDragOffset.Y;
     with ImageItem.TargetRect do
       ImageItem.TargetRect := Rect(NewCenterX - (Right - Left) div 2, NewCenterY - (Bottom - Top) div 2, NewCenterX + (Right - Left) div 2, NewCenterY + (Bottom - Top) div 2);
+
+    // === KEEP THE DRAGGED RECT INSIDE THE CONTROL BOUNDS ===
+    DragRect := ImageItem.TargetRect;
+    if DragRect.Left < 0 then
+      OffsetRect(DragRect, -DragRect.Left, 0);
+    if DragRect.Top < 0 then
+      OffsetRect(DragRect, 0, -DragRect.Top);
+    if DragRect.Right > Trunc(Width) then
+      OffsetRect(DragRect, Trunc(Width) - DragRect.Right, 0);
+    if DragRect.Bottom > Trunc(Height) then
+      OffsetRect(DragRect, 0, Trunc(Height) - DragRect.Bottom);
+ImageItem.StartRect := DragRect;
+ImageItem.TargetRect := DragRect;
+ImageItem.CurrentRect := DragRect;
+ImageItem.AnimationProgress := 1.0;
+ImageItem.Animating := False;
+ImageItem.FHotZoom := 1.0;
+ImageItem.FHotZoomTarget := 1.0;
+ImageItem.FHasCustomPos := True;
+
+
+    // Mark the item as manually positioned so later layout runs keep it here
+    ImageItem.FHasCustomPos := True;
     ImageItem.CurrentRect := ImageItem.TargetRect;
 
-    // === RECALCULATE LAYOUT SO OTHERS MOVE OUT OF WAY ===
-    // We call CalculateLayout here. With "Preserve Position" check below,
-    // existing items stay, but other items are re-placed around dragged one.
-    CalculateLayout;
+    // === NO LAYOUT RECALCULATION DURING THE DRAG ===
+    // Calculating the layout on every mouse move causes visible drag lag.
+    // The item position is updated directly above; any surrounding
+    // recalculation is deferred to MouseUp.
 
-    StartAnimationThread;
     Repaint;
     Exit;
   end;
@@ -7510,17 +7603,40 @@ begin
   if FDraggingSelected and (FSelectedImage <> nil) then
   begin
     ImageItem := FSelectedImage;
+    if ImageItem.ZoomProgress < 0.99 then
+      Exit;
+
     NewCenterX := Round(X) - FDragOffset.X;
     NewCenterY := Round(Y) - FDragOffset.Y;
-    with ImageItem.TargetRect do
-      ImageItem.TargetRect := Rect(NewCenterX - (Right - Left) div 2, NewCenterY - (Bottom - Top) div 2, NewCenterX + (Right - Left) div 2, NewCenterY + (Bottom - Top) div 2);
-    ImageItem.CurrentRect := ImageItem.TargetRect;
+    with ImageItem.CurrentRect do
+      DragRect := Rect(NewCenterX - (Right - Left) div 2, NewCenterY - (Bottom - Top) div 2, NewCenterX + (Right - Left) div 2, NewCenterY + (Bottom - Top) div 2);
 
-    // === RECALCULATE LAYOUT SO OTHERS MOVE OUT OF WAY ===
-    if not FFreeFloat then
-      CalculateLayout;
+    // === KEEP THE DRAGGED RECT INSIDE THE CONTROL BOUNDS ===
+    // Clamp the new target so the image never leaves the visible area.
+    if DragRect.Left < 0 then
+      OffsetRect(DragRect, -DragRect.Left, 0);
+    if DragRect.Top < 0 then
+      OffsetRect(DragRect, 0, -DragRect.Top);
+    if DragRect.Right > Trunc(Width) then
+      OffsetRect(DragRect, Trunc(Width) - DragRect.Right, 0);
+    if DragRect.Bottom > Trunc(Height) then
+      OffsetRect(DragRect, 0, Trunc(Height) - DragRect.Bottom);
 
-    StartAnimationThread;
+    // Mark the item as manually positioned so CalculateLayoutSorted keeps it here
+    ImageItem.StartRect := DragRect;
+    ImageItem.TargetRect := DragRect;
+    ImageItem.CurrentRect := DragRect;
+    ImageItem.AnimationProgress := 1.0;
+    ImageItem.Animating := False;
+    ImageItem.FHotZoom := 1.0;
+    ImageItem.FHotZoomTarget := 1.0;
+    ImageItem.FHasCustomPos := True;
+
+    // === NO LAYOUT RECALCULATION DURING THE DRAG ===
+    // Calculating the layout on every mouse move causes visible drag lag.
+    // The item position is updated directly above; any surrounding
+    // recalculation is deferred to MouseUp.
+
     Repaint;
 
     // ==========================================================
@@ -7562,12 +7678,23 @@ begin
     Exit;
   end;
 
+
   // ==========================================================
   // 4. HOT TRACKING
   // ==========================================================
+  // 4. HOT TRACKING
+  // ==========================================================
+  // ==========================================================
+  // NO HOT TRACKING WHILE THE SELECTED IMAGE FLIES TO CENTER
+  // While ZoomSelectedtoCenter is active and the selected image has not
+  // reached the center yet (ZoomProgress < 0.99), hovering must not change
+  // the hot item or set FHotZoomTarget to FHotZoomMaxFactor, otherwise the
+  // fly-in animation is disturbed.
+  // ==========================================================
+  ZoomingSelectedToCenter := (FSelectedImage <> nil) and FZoomSelectedtoCenter and (FSelectedImage.ZoomProgress < 0.99);
   NewHot := GetImageAtPoint(X, Y);
   //not at zooming back from just max zoomed
-  if not (Assigned(FWasSelectedItem) and (NewHot = FWasSelectedItem) and (FSelectedImage = nil) and ((FWasSelectedItem.ZoomProgress > 0.001) or (FWasSelectedItem.Animating))) then
+  if not ZoomingSelectedToCenter and not (Assigned(FWasSelectedItem) and (NewHot = FWasSelectedItem) and (FSelectedImage = nil) and ((FWasSelectedItem.ZoomProgress > 0.001) or (FWasSelectedItem.Animating))) then
     if (NewHot <> FHotItem) then
     begin
       if (NewHot <> nil) and Assigned(FOnImageMouseEnter) then
@@ -7932,7 +8059,7 @@ var
   P, CheckPt: TPointF;
   DrawRect: TRectF;
   BestCandidate: TImageItem;
-  BestCandidateZoom: Double;
+  ImageZoom, BestZoom: Double;
   VisualRect: TRectF;
 begin
   P := TPointF.Create(X, Y);
@@ -7964,6 +8091,7 @@ begin
 
   { 2. ALL OTHER IMAGES (Z-Order Logic) }
   BestCandidate := nil;
+  BestZoom := -1.0;
   for i := 0 to FImages.Count - 1 do
   begin
     ImageItem := TImageItem(FImages[i]);
@@ -7987,17 +8115,19 @@ begin
     if DrawRect.Contains(CheckPt) then
     begin
       if ImageItem.FHotZoom < 1.0 then
-        BestCandidateZoom := 1.0
+        ImageZoom := 1.0
       else
-        BestCandidateZoom := ImageItem.FHotZoom;
+        ImageZoom := ImageItem.FHotZoom;
 
       { Pick the one with highest zoom (on top) }
-      if (BestCandidateZoom > BestCandidateZoom) or ((BestCandidateZoom = BestCandidateZoom) and (BestCandidate <> nil) and (VisualRect.Width > 0) and (VisualRect.Height > 0) and (VisualRect.Width > GetVisualRect(BestCandidate).Width)) then
+      if (ImageZoom > BestZoom) then
       begin
         BestCandidate := ImageItem;
+        BestZoom := ImageZoom;
       end
-      else if BestCandidate = nil then
+      else if (BestCandidate <> nil) and (ImageZoom = BestZoom) and (VisualRect.Width > 0) and (VisualRect.Height > 0) and (VisualRect.Width > GetVisualRect(BestCandidate).Width) then
       begin
+        { Same zoom level: prefer the visually larger item underneath the cursor }
         BestCandidate := ImageItem;
       end;
     end;
@@ -8150,8 +8280,9 @@ begin
   end;
   { --- 3. Recalculate Layout ---
   { This determines where the OLD image goes (Grid) and moves others for the NEW image }
-  if not FFreeFloat then
-    CalculateLayout;
+if (not FFreeFloat) and FKeepSpaceforZoomed and FZoomSelectedtoCenter then
+  CalculateLayout;
+
   { --- 4. Start Zoom In animation for NEW image --- }
   if ImageItem <> nil then
     StartZoomAnimation(ImageItem, True);
@@ -8779,7 +8910,12 @@ begin
 end;
 
 procedure TSkFlowmotion.ResetPositions;
+var
+  i: Integer;
 begin
+  // Drop all custom (dragged) positions so the layout can be recalculated from scratch
+  for i := 0 to FImages.Count - 1 do
+    TImageItem(FImages[i]).FHasCustomPos := False;
   CalculateLayout;
   Repaint;
 end;
@@ -8907,6 +9043,9 @@ begin
   DeltaTime := DeltaMS / 1000.0;
   if DeltaTime <= 0 then
     DeltaTime := 0.016;
+
+
+
 
   // ==========================================================
   // PERFORMANCE: SKIP HEAVY PHYSICS IF IDLE
@@ -9133,7 +9272,7 @@ begin
 
       var AlphaStep: Integer;
       AlphaStep := Max(1, Round(FAnimationSpeed * 20.0));
-      if ImageItem.Alpha > ImageItem.TargetAlpha then
+      if ImageItem.Alpha < ImageItem.TargetAlpha then
         ImageItem.Alpha := Min(ImageItem.TargetAlpha, ImageItem.Alpha + AlphaStep)
       else
         ImageItem.Alpha := Max(ImageItem.TargetAlpha, ImageItem.Alpha - AlphaStep);
@@ -9171,7 +9310,7 @@ begin
       if ImageItem = nil then
         Continue;
       // Only process if we are using Laser style AND we haven't finished yet
-      if (ImageItem.Direction = iesReplicatorLaser) and (ImageItem.AnimationProgress < 1.0) then
+      if (ImageItem.Direction = iesReplicatorLaser) and (ImageItem.AnimationProgress < 1.0) and (not ImageItem.FEntryCompleted) then
       begin
         var ScanY: Single;
         var ImgTop, ImgBottom: Single;
@@ -9199,6 +9338,7 @@ begin
       if (ImageItem.Direction = iesReplicatorLaser) and (ImageItem.AnimationProgress >= 0.99) then
       begin
         ImageItem.Animating := False;
+        ImageItem.FEntryCompleted := True;
       end;
     end;
   end;
@@ -9254,6 +9394,9 @@ begin
       begin
         ImageItem := TImageItem(LocalImagesList[i]);
         if ImageItem = nil then
+          Continue;
+        if ((FDraggingSelected and (ImageItem = FSelectedImage) and (ImageItem.ZoomProgress >= 0.99)) or
+            (FDraggingImage and (ImageItem = FDraggedImage))) then
           Continue;
 
         // --- CHECK FULLSCREEN COMPLETION ---
@@ -9312,6 +9455,12 @@ begin
             NeedRepaint := True;
           end;
         end;
+
+        // --- MARK ENTRY AS COMPLETED ---
+        // The first entry (fly/laser) animation is finished; used to keep
+        // already-present images from re-running their entry effect.
+        if (not ImageItem.FEntryCompleted) and (ImageItem.AnimationProgress >= 0.99) then
+          ImageItem.FEntryCompleted := True;
 
         // --- SELECTION ZOOM ---
         if ImageItem.IsSelected then
@@ -9432,6 +9581,9 @@ begin
       begin
         ImageItem := TImageItem(LocalImagesList[i]);
         if ImageItem = nil then
+          Continue;
+        if (FDraggingSelected and (ImageItem = FSelectedImage)) or
+           (FDraggingImage and (ImageItem = FDraggedImage)) then
           Continue;
         // ---------------------------------------------------------
         // 0. CHECK FULLSCREEN SELECTED (Lock zoom to 1.0)
@@ -9866,13 +10018,9 @@ begin
       if FDraggingSelected and (ImageItem = FSelectedImage) then
         Continue; // Skip layout for dragged selected image
 
-      if FDraggingImage and (ImageItem = FDraggedImage) then
-        Continue; // Skip layout for dragged freefloat image
-      // =================================================================
-
-      // Include if (Not Selected) OR (Selected but Zooming In Place)
-      if (not ImageItem.IsSelected) or (not FZoomSelectedtoCenter) then
+      if (not ImageItem.IsSelected) or (not FZoomSelectedtoCenter) or (not FKeepSpaceforZoomed) then
         VisibleImages.Add(ImageItem);
+
     end;
     if VisibleImages.Count = 0 then
       Exit;
@@ -10030,6 +10178,54 @@ begin
         Continue;
       end;
 
+      // *** KEEP ALREADY-PLACED ITEMS AT THEIR POSITION ***
+      // Only items the user dragged to a custom position (FHasCustomPos)
+      // keep their rect; their cells are marked occupied so new items fill
+      // the remaining free cells instead. All other items are re-placed
+      // so they reliably return to their grid cell after zoom-out.
+      if ImageItem.FHasCustomPos and (not FPageChangeInProgress) then
+      begin
+        // Derive the grid cell of the current position from the cell metrics
+        if (BaseCellWidth + FSpacing) > 0 then
+          SelGridCol := Trunc((((ImageItem.TargetRect.Left + ImageItem.TargetRect.Right) div 2) - FSpacing) / (BaseCellWidth + FSpacing))
+        else
+          SelGridCol := 0;
+        if (BaseCellHeight + FSpacing) > 0 then
+          SelGridRow := Trunc((((ImageItem.TargetRect.Top + ImageItem.TargetRect.Bottom) div 2) - FSpacing) / (BaseCellHeight + FSpacing))
+        else
+          SelGridRow := 0;
+
+        if SelGridCol < 0 then
+          SelGridCol := 0;
+        if SelGridCol >= Cols then
+          SelGridCol := Cols - 1;
+        if SelGridRow < 0 then
+          SelGridRow := 0;
+        if SelGridRow >= Rows then
+          SelGridRow := Rows - 1;
+
+        // Wide/tall images occupy two cells, exactly like fresh placement
+        ImageAspectRatio := ImageItem.SkImage.Width / ImageItem.SkImage.Height;
+        if ImageAspectRatio > 1.4 then
+        begin
+          SpanCols := 2;
+          SpanRows := 1;
+        end
+        else if ImageAspectRatio < 0.75 then
+        begin
+          SpanCols := 1;
+          SpanRows := 2;
+        end
+        else
+        begin
+          SpanCols := 1;
+          SpanRows := 1;
+        end;
+
+        MarkAreaOccupied(Grid, SelGridRow, SelGridCol, SpanRows, SpanCols);
+        Continue;
+      end;
+
       // Normal Placement Logic
       ImageAspectRatio := ImageItem.SkImage.Width / ImageItem.SkImage.Height;
       if ImageAspectRatio > 1.4 then
@@ -10151,6 +10347,8 @@ var
   CellWidth, CellHeight: Integer;
   ImageSize: TSize;
   DummyRect: TRect;
+  OldTargetRect: TRect;
+  NewTargetRect: TRect;
   TargetSnapSize: TSize;
 begin
   if ImageItem.SkImage = nil then
@@ -10177,34 +10375,32 @@ begin
     X := trunc(Width - ImageSize.cx);
   if Y + ImageSize.cy > Height then
     Y := trunc(Height - ImageSize.cy);
-  { Set Target Rect }
-  ImageItem.TargetRect := Rect(X, Y, X + ImageSize.cx, Y + ImageSize.cy);
+
+  OldTargetRect := ImageItem.TargetRect;
+  NewTargetRect := Rect(X, Y, X + ImageSize.cx, Y + ImageSize.cy);
+
   { === PIXEL-EXACT CHECK FOR KeepAreaFreeRect === }
   if not IsRectEmpty(FKeepAreaFreeRect) then
   begin
-    if IntersectRect(DummyRect, ImageItem.TargetRect, FKeepAreaFreeRect) then
+    if IntersectRect(DummyRect, NewTargetRect, FKeepAreaFreeRect) then
     begin
-      Result := False; // Overlap? reject
+      Result := False;
       Exit;
     end;
   end;
 
-  { === START: SAFETY CHECK FOR STARTRECT === }
-  { Reset Animation State }
-  if IsRectEmpty(ImageItem.CurrentRect) then
-    ImageItem.StartRect := ImageItem.TargetRect // Safety: If current is invalid, start from Target (Snap)
-  else
-    ImageItem.StartRect := ImageItem.CurrentRect; // Normal: Animate from current position
+  ImageItem.TargetRect := NewTargetRect;
 
-  ImageItem.AnimationProgress := 0;
-  ImageItem.Animating := True;
+  if (not ImageItem.FEntryCompleted) or (not EqualRect(OldTargetRect, NewTargetRect)) then
+  begin
+    if IsRectEmpty(ImageItem.CurrentRect) then
+      ImageItem.StartRect := ImageItem.TargetRect
+    else
+      ImageItem.StartRect := ImageItem.CurrentRect;
+    ImageItem.AnimationProgress := 0;
+    ImageItem.Animating := True;
+  end;
 
-  // ==========================================================
-  // GENERATE GRID SNAPSHOT
-  // ==========================================================
-  // We only snapshot if the image is NOT currently animating (zooming in/out)
-  // If it is animating, we stick to the original SkImage for smooth scaling.
-  // If it is static, we use the snapshot for maximum speed.
   if not ImageItem.Animating then
   begin
     TargetSnapSize.cx := ImageSize.cx;
@@ -10215,6 +10411,7 @@ begin
   MarkAreaOccupied(Grid, Row, Col, SpanRows, SpanCols);
   Result := True;
 end;
+
 
 procedure TSkFlowmotion.SetCornerRadius(const Value: Single);
 begin
