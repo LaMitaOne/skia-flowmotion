@@ -5003,14 +5003,6 @@ object frmMain: TfrmMain
       TextSettings.Trimming = None
       OnClick = Button18Click
     end
-    object Label6: TLabel
-      StyledSettings = [Family, Size, Style]
-      Position.Y = 877.000000000000000000
-      TextSettings.FontColor = claAqua
-      TextSettings.Trimming = None
-      Text = 'No, not press it'
-      TabOrder = 41
-    end
     object CheckBox19: TCheckBox
       StyledSettings = [Family, Size, Style]
       Position.X = 8.000000000000000000
@@ -5054,7 +5046,7 @@ object frmMain: TfrmMain
     object CheckBox21: TCheckBox
       StyledSettings = [Family, Size, Style]
       Position.X = 7.000000000000000000
-      Position.Y = 902.000000000000000000
+      Position.Y = 885.000000000000000000
       Size.Width = 103.000000000000000000
       Size.Height = 31.000000000000000000
       Size.PlatformDefault = False

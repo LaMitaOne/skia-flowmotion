@@ -118,7 +118,6 @@ type
     Button16: TButton;
     Button17: TButton;
     Button18: TButton;
-    Label6: TLabel;
     CheckBox19: TCheckBox;
     CheckBox18: TCheckBox;
     rbborder: TRadioButton;
